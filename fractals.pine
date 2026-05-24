@@ -1,0 +1,1490 @@
+//@version=6
+indicator("Fractals", shorttitle="Fractals", overlay=true, max_lines_count=500, max_boxes_count=500, max_labels_count=500, max_bars_back=5000)
+
+const string GROUP_FRACTAL = "───────── Фракталы ─────────"
+const string GROUP_FVG     = "───────── FVG ─────────"
+const string GROUP_RB      = "───────── Реджекшен ─────────"
+const string GROUP_LABELS  = "───────── Лейблы ─────────"
+const string GROUP_15M     = "───────── 📅 15M ─────────"
+const string GROUP_1H      = "───────── 📅 1H ─────────"
+const string GROUP_4H      = "───────── 📅 4H ─────────"
+const string GROUP_D       = "───────── 📅 D ─────────"
+const string GROUP_W       = "───────── 📅 W ─────────"
+const string GROUP_M       = "───────── 📅 M ─────────"
+const string GROUP_Q       = "───────── 📅 Q ─────────"
+const string GROUP_Y       = "───────── 📅 Y ─────────"
+
+const color COL_BLACK = color.rgb(0, 0, 0, 0)
+const color COL_RED   = #ca0d0d
+const color COL_GREEN = #008738
+
+const int MAX_DEPTH             = 5000
+const int MAX_DRAWING_IDS_SOFT  = 480
+
+// Period types as ints (faster than string switches)
+const int PT_15M = 0
+const int PT_1H  = 1
+const int PT_4H  = 2
+const int PT_D   = 3
+const int PT_W   = 4
+const int PT_M   = 5
+const int PT_Q   = 6
+const int PT_Y   = 7
+
+// ────────────────────────────── types ──────────────────────────────
+
+type TimeframeSettings
+    bool   show
+    int    count
+    string style
+    int    width
+
+type Period
+    int   start_time
+    int   end_time
+    float high
+    float low
+    float open
+    float close
+    int   high_time
+    int   low_time
+
+type ActiveLine
+    line  ln
+    float price
+    color baseColor
+    label lb
+    bool  use_custom
+    color crossColor
+
+type GlobalFractal
+    int    time
+    int    rank
+    float  price
+    line   ln
+    label  lb
+    int    touch_time
+    int    period_id          // cached period rank (int) for fast tf checks
+    bool   is_visible
+
+type FractalData
+    array<Period>     rb
+    int               rb_head
+    int               rb_size
+    array<line>       h_lines
+    array<line>       l_lines
+    array<label>      h_labels
+    array<label>      l_labels
+    array<ActiveLine> h_active
+    array<ActiveLine> l_active
+    float             period_high
+    float             period_low
+    float             period_open
+    float             period_close
+    int               high_time
+    int               low_time
+    int               period_start_time
+    int               period_end_time
+
+type FVGBox
+    box    b
+    float  top_price
+    float  bottom_price
+    float  mid_price
+    float  quarter_25_price
+    float  quarter_75_price
+    bool   allow_extend
+    bool   is_active
+    bool   is_bullish
+    bool   has_contact
+    bool   is_visible
+    int    period_id
+    string period_tf_label
+    int    formation_time
+    int    formation_end_time
+    int    period_start_time
+    string key
+    int    touch_time
+    int    full_fill_time
+    float  max_fill_depth
+
+type RejectionBlock
+    box    b
+    float  top_price
+    float  bottom_price
+    float  mid_price
+    float  quarter_25_price
+    float  quarter_75_price
+    bool   allow_extend
+    bool   is_active
+    bool   is_bullish
+    bool   has_contact
+    bool   is_visible
+    int    period_id
+    int    formation_time
+    int    formation_end_time
+    int    period_start_time
+    string key
+    label  dbg
+    int    dbg_combo_type
+
+type TFBundle
+    TimeframeSettings cfg
+    FractalData       fd
+    int               idx
+    int               tf_sec
+    int               period_id
+    string            period_tf_label
+    string            label_txt
+    int               style_idx
+    bool              show_labels
+    bool              fvg_show
+    bool              rb_show
+
+// ────────────────────────────── inputs ──────────────────────────────
+
+G_HIGH_COLOR     = input.color(COL_RED,   "Медвежий", group=GROUP_FRACTAL, inline="g1")
+G_LOW_COLOR      = input.color(COL_GREEN, "Бычий",    group=GROUP_FRACTAL, inline="g1")
+G_TRANSP         = input.int(0, "Прозрачность", minval=0, maxval=100, group=GROUP_FRACTAL)
+G_USE_CROSS      = input.bool(true, "Цвет при контакте", group=GROUP_FRACTAL, inline="g2")
+G_CROSS_COLOR    = input.color(COL_BLACK, "", group=GROUP_FRACTAL, inline="g2")
+G_CROSS_TRANSP   = input.int(80, "Прозрачность", minval=0, maxval=100, group=GROUP_FRACTAL)
+
+FVG_BEAR_COLOR   = input.color(COL_RED,   "Медвежий", group=GROUP_FVG, inline="f1")
+FVG_BULL_COLOR   = input.color(COL_GREEN, "Бычий",    group=GROUP_FVG, inline="f1")
+FVG_TRANSP       = input.int(97, "Прозрачность ", minval=0, maxval=100, group=GROUP_FVG)
+FVG_USE_CROSS    = input.bool(true, "Цвет при контакте", group=GROUP_FVG, inline="f2")
+FVG_CROSS_COLOR  = input.color(COL_BLACK, "", group=GROUP_FVG, inline="f2")
+FVG_CROSS_TRANSP = input.int(80, "Прозрачность", minval=0, maxval=100, group=GROUP_FVG)
+FVG_START_MODE   = input.string("От формирования", "Начало отрисовки", options=["От формирования", "От начала периода"], group=GROUP_FVG)
+FVG_EXTEND_TYPE  = input.string("До первого контакта", "Продление", options=["Не продлевать", "До первого контакта", "До 75% заполнения", "До 500% заполнения", "До 25% заполнения", "До полного заполнения"], group=GROUP_FVG)
+FVG_DELETE_FILLED= input.bool(false, "Удалять заполненные FVG", group=GROUP_FVG)
+
+RB_BEAR_COLOR    = input.color(COL_RED,   "Медвежий", group=GROUP_RB, inline="r1")
+RB_BULL_COLOR    = input.color(COL_GREEN, "Бычий",    group=GROUP_RB, inline="r1")
+RB_TRANSP        = input.int(97, "Прозрачность", minval=0, maxval=100, group=GROUP_RB)
+RB_USE_CROSS     = input.bool(true, "Цвет при контакте", group=GROUP_RB, inline="r2")
+RB_CROSS_COLOR   = input.color(COL_BLACK, "", group=GROUP_RB, inline="r2")
+RB_CROSS_TRANSP  = input.int(80, "Прозрачность", minval=0, maxval=100, group=GROUP_RB)
+RB_START_MODE    = input.string("От формирования", "Начало отрисовки", options=["От формирования", "От начала периода"], group=GROUP_RB)
+RB_EXTEND_TYPE   = input.string("До первого контакта", "Продление", options=["Не продлевать", "До первого контакта", "До 75% заполнения", "До 500% заполнения", "До 25% заполнения", "До полного заполнения"], group=GROUP_RB)
+RB_DELETE_FILLED = input.bool(false, "Удалять заполненные RB", group=GROUP_RB)
+RB_DEBUG_MODE    = input.bool(false, "Режим откладки", group=GROUP_RB)
+RB_DEBUG_ON_BOX  = input.bool(true, "Показывать причину", group=GROUP_RB)
+RB_DEBUG_SAME_HIGHLIGHT = input.bool(true, "Выделять X FR + X FVG", group=GROUP_RB)
+RB_DEBUG_SAME_COLOR     = input.color(color.rgb(0, 140, 255), "Цвет X FR + X FVG", group=GROUP_RB)
+RB_DEBUG_ADJ_HIGHLIGHT  = input.bool(true, "Выделять X FR + (X+1) FVG", group=GROUP_RB)
+RB_DEBUG_ADJ_COLOR      = input.color(color.rgb(255, 170, 0), "Цвет X FR + (X+1) FVG", group=GROUP_RB)
+RB_DEBUG_PREV_HIGHLIGHT = input.bool(true, "Выделять X-1 FR + X FVG", group=GROUP_RB)
+RB_DEBUG_PREV_COLOR     = input.color(color.rgb(184, 78, 255), "Цвет X-1 FR + X FVG", group=GROUP_RB)
+
+G_LABEL_SIZE_OPT = input.int(6, "Размер лейблов", minval=4, maxval=15, group=GROUP_LABELS)
+
+m15_show_labels     = input.bool(true, "", group=GROUP_LABELS, inline="15l")
+label_m15           = input.string("15", "", group=GROUP_LABELS, inline="15l")
+label_pos_m15       = input.string("Справа", "", options=["Слева","Посредине","Справа"], group=GROUP_LABELS, inline="15l")
+h1_show_labels      = input.bool(true, "", group=GROUP_LABELS, inline="1hl")
+label_h1            = input.string("1", "", group=GROUP_LABELS, inline="1hl")
+label_pos_h1        = input.string("Справа", "", options=["Слева","Посредине","Справа"], group=GROUP_LABELS, inline="1hl")
+h4_show_labels      = input.bool(true, "", group=GROUP_LABELS, inline="4hl")
+label_h4            = input.string("4", "", group=GROUP_LABELS, inline="4hl")
+label_pos_h4        = input.string("Справа", "", options=["Слева","Посредине","Справа"], group=GROUP_LABELS, inline="4hl")
+d1_show_labels      = input.bool(true, "", group=GROUP_LABELS, inline="dl")
+label_d1            = input.string("D", "", group=GROUP_LABELS, inline="dl")
+label_pos_d1        = input.string("Справа", "", options=["Слева","Посредине","Справа"], group=GROUP_LABELS, inline="dl")
+w1_show_labels      = input.bool(true, "", group=GROUP_LABELS, inline="wl")
+label_w1            = input.string("W", "", group=GROUP_LABELS, inline="wl")
+label_pos_w1        = input.string("Справа", "", options=["Слева","Посредине","Справа"], group=GROUP_LABELS, inline="wl")
+mn_show_labels      = input.bool(true, "", group=GROUP_LABELS, inline="ml")
+label_mn            = input.string("M", "", group=GROUP_LABELS, inline="ml")
+label_pos_mn        = input.string("Справа", "", options=["Слева","Посредине","Справа"], group=GROUP_LABELS, inline="ml")
+threeM_show_labels  = input.bool(true, "", group=GROUP_LABELS, inline="3ml")
+label_3m            = input.string("Q", "", group=GROUP_LABELS, inline="3ml")
+label_pos_3m        = input.string("Справа", "", options=["Слева","Посредине","Справа"], group=GROUP_LABELS, inline="3ml")
+twelveM_show_labels = input.bool(true, "", group=GROUP_LABELS, inline="yl")
+label_12m           = input.string("Y", "", group=GROUP_LABELS, inline="yl")
+label_pos_12m       = input.string("Справа", "", options=["Слева","Посредине","Справа"], group=GROUP_LABELS, inline="yl")
+
+m15_show  = input.bool(false, "FRACTAL", group=GROUP_15M, inline="15")
+m15_fvg   = input.bool(false, "FVG", group=GROUP_15M, inline="15")
+m15_rb    = input.bool(false, "RB",  group=GROUP_15M, inline="15")
+m15_count = input.int(100, "К-во", 1, 500, group=GROUP_15M)
+m15_style = input.string("Dotted", "Стиль", ["Solid","Dashed","Dotted"], group=GROUP_15M)
+m15_width = input.int(1, "Толщина", 1, 5, group=GROUP_15M)
+
+h1_show  = input.bool(false, "FRACTAL", group=GROUP_1H, inline="1h")
+h1_fvg   = input.bool(false, "FVG", group=GROUP_1H, inline="1h")
+h1_rb    = input.bool(false, "RB",  group=GROUP_1H, inline="1h")
+h1_count = input.int(100, "К-во", 1, 500, group=GROUP_1H)
+h1_style = input.string("Dotted", "Стиль", ["Solid","Dashed","Dotted"], group=GROUP_1H)
+h1_width = input.int(1, "Толщина", 1, 5, group=GROUP_1H)
+
+h4_show  = input.bool(false, "FRACTAL", group=GROUP_4H, inline="4h")
+h4_fvg   = input.bool(false, "FVG", group=GROUP_4H, inline="4h")
+h4_rb    = input.bool(false, "RB",  group=GROUP_4H, inline="4h")
+h4_count = input.int(100, "К-во", 1, 500, group=GROUP_4H)
+h4_style = input.string("Dotted", "Стиль", ["Solid","Dashed","Dotted"], group=GROUP_4H)
+h4_width = input.int(1, "Толщина", 1, 5, group=GROUP_4H)
+
+d1_show  = input.bool(false, "FRACTAL", group=GROUP_D, inline="d1")
+d1_fvg   = input.bool(false, "FVG", group=GROUP_D, inline="d1")
+d1_rb    = input.bool(false, "RB",  group=GROUP_D, inline="d1")
+d1_count = input.int(100, "К-во", 1, 500, group=GROUP_D)
+d1_style = input.string("Dotted", "Стиль", ["Solid","Dashed","Dotted"], group=GROUP_D)
+d1_width = input.int(1, "Толщина", 1, 5, group=GROUP_D)
+
+w1_show  = input.bool(false, "FRACTAL", group=GROUP_W, inline="w1")
+w1_fvg   = input.bool(false, "FVG", group=GROUP_W, inline="w1")
+w1_rb    = input.bool(false, "RB",  group=GROUP_W, inline="w1")
+w1_count = input.int(100, "К-во", 1, 500, group=GROUP_W)
+w1_style = input.string("Dotted", "Стиль", ["Solid","Dashed","Dotted"], group=GROUP_W)
+w1_width = input.int(1, "Толщина", 1, 5, group=GROUP_W)
+
+mn_show  = input.bool(true,  "FRACTAL", group=GROUP_M, inline="mn")
+mn_fvg   = input.bool(false, "FVG", group=GROUP_M, inline="mn")
+mn_rb    = input.bool(false, "RB",  group=GROUP_M, inline="mn")
+mn_count = input.int(100, "К-во", 1, 500, group=GROUP_M)
+mn_style = input.string("Dotted", "Стиль", ["Solid","Dashed","Dotted"], group=GROUP_M)
+mn_width = input.int(1, "Толщина", 1, 5, group=GROUP_M)
+
+qtr_show  = input.bool(false, "FRACTAL", group=GROUP_Q, inline="q1")
+qtr_fvg   = input.bool(false, "FVG", group=GROUP_Q, inline="q1")
+qtr_rb    = input.bool(false, "RB",  group=GROUP_Q, inline="q1")
+qtr_count = input.int(100, "К-во", 1, 500, group=GROUP_Q)
+qtr_style = input.string("Dashed", "Стиль", ["Solid","Dashed","Dotted"], group=GROUP_Q)
+qtr_width = input.int(1, "Толщина", 1, 5, group=GROUP_Q)
+
+yr_show  = input.bool(false, "FRACTAL", group=GROUP_Y, inline="y1")
+yr_fvg   = input.bool(false, "FVG", group=GROUP_Y, inline="y1")
+yr_rb    = input.bool(false, "RB",  group=GROUP_Y, inline="y1")
+yr_count = input.int(100, "К-во", 1, 500, group=GROUP_Y)
+yr_style = input.string("Solid", "Стиль", ["Solid","Dashed","Dotted"], group=GROUP_Y)
+yr_width = input.int(1, "Толщина", 1, 5, group=GROUP_Y)
+
+// ────────────────────────────── helpers ──────────────────────────────
+
+style_to_idx(s) => s == "Solid" ? 0 : s == "Dashed" ? 1 : 2
+idx_to_style(i) => i == 0 ? line.style_solid : i == 1 ? line.style_dashed : line.style_dotted
+align_opt(s) => s == "Слева" ? text.align_left : s == "Справа" ? text.align_right : text.align_center
+
+tf_short_for_id(id) =>
+    id == PT_15M ? "15m" : id == PT_1H ? "1h" : id == PT_4H ? "4h" : id == PT_D ? "D" : id == PT_W ? "W" : id == PT_M ? "M" : id == PT_Q ? "Q" : "Y"
+
+tf_short_by_rank(rank) =>
+    rank == 1 ? "15m" : rank == 2 ? "1h" : rank == 3 ? "4h" : rank == 4 ? "D" : rank == 5 ? "W" : rank == 6 ? "M" : rank == 7 ? "Q" : "Y"
+
+rb_dbg_prefix_id(id) => tf_short_for_id(id) + " RB > "
+rb_join(a, b) => a == "" ? b : b == "" ? a : a + " + " + b
+
+create_tf_settings(show, count, st, w) => TimeframeSettings.new(show, count, st, w)
+create_fractal_data() => FractalData.new(array.new<Period>(), 0, 0, array.new<line>(), array.new<line>(), array.new<label>(), array.new<label>(), array.new<ActiveLine>(), array.new<ActiveLine>(), na, na, na, na, na, na, na, na)
+
+create_bundle(cfg, fd, idx, tf_sec, period_id, label_txt, show_labels, fvg_show, rb_show) =>
+    TFBundle.new(cfg, fd, idx, tf_sec, period_id, tf_short_for_id(period_id), label_txt, style_to_idx(cfg.style), show_labels, fvg_show, rb_show)
+
+// ────────────────────────────── state ──────────────────────────────
+
+var array<GlobalFractal>  globalHighs        = array.new<GlobalFractal>()
+var array<GlobalFractal>  globalLows         = array.new<GlobalFractal>()
+var array<GlobalFractal>  globalHighActive   = array.new<GlobalFractal>()
+var array<GlobalFractal>  globalLowActive    = array.new<GlobalFractal>()
+var array<GlobalFractal>  globalHighTouches  = array.new<GlobalFractal>()
+var array<GlobalFractal>  globalLowTouches   = array.new<GlobalFractal>()
+var array<FVGBox>         fvg_boxes          = array.new<FVGBox>()
+var array<FVGBox>         fvg_active         = array.new<FVGBox>()
+var array<RejectionBlock> rb_boxes           = array.new<RejectionBlock>()
+var array<RejectionBlock> rb_active          = array.new<RejectionBlock>()
+var map<int, int>         displayRankMap     = map.new<int, int>()
+var array<string>         _rb_keys_to_delete = array.new_string()
+var int                   _box_count         = 0
+
+var fd_m15 = create_fractal_data()
+var fd_h1  = create_fractal_data()
+var fd_h4  = create_fractal_data()
+var fd_d1  = create_fractal_data()
+var fd_w1  = create_fractal_data()
+var fd_mn  = create_fractal_data()
+var fd_3m  = create_fractal_data()
+var fd_12m = create_fractal_data()
+
+var array<TFBundle> B = array.from(
+   create_bundle(create_tf_settings(m15_show, m15_count, m15_style, m15_width), fd_m15, 0, timeframe.in_seconds("15"),   PT_15M, label_m15,  m15_show_labels, m15_fvg, m15_rb),
+   create_bundle(create_tf_settings(h1_show,  h1_count,  h1_style,  h1_width),  fd_h1,  1, timeframe.in_seconds("60"),   PT_1H,  label_h1,   h1_show_labels,  h1_fvg,  h1_rb),
+   create_bundle(create_tf_settings(h4_show,  h4_count,  h4_style,  h4_width),  fd_h4,  2, timeframe.in_seconds("240"),  PT_4H,  label_h4,   h4_show_labels,  h4_fvg,  h4_rb),
+   create_bundle(create_tf_settings(d1_show,  d1_count,  d1_style,  d1_width),  fd_d1,  3, timeframe.in_seconds("1D"),   PT_D,   label_d1,   d1_show_labels,  d1_fvg,  d1_rb),
+   create_bundle(create_tf_settings(w1_show,  w1_count,  w1_style,  w1_width),  fd_w1,  4, timeframe.in_seconds("1W"),   PT_W,   label_w1,   w1_show_labels,  w1_fvg,  w1_rb),
+   create_bundle(create_tf_settings(mn_show,  mn_count,  mn_style,  mn_width),  fd_mn,  5, timeframe.in_seconds("1M"),   PT_M,   label_mn,   mn_show_labels,  mn_fvg,  mn_rb),
+   create_bundle(create_tf_settings(qtr_show, qtr_count, qtr_style, qtr_width), fd_3m,  6, timeframe.in_seconds("3M"),   PT_Q,   label_3m,   threeM_show_labels, qtr_fvg, qtr_rb),
+   create_bundle(create_tf_settings(yr_show,  yr_count,  yr_style,  yr_width),  fd_12m, 7, timeframe.in_seconds("12M"),  PT_Y,   label_12m,  twelveM_show_labels, yr_fvg,  yr_rb)
+   )
+
+// Cache enabled-count + RB-enable flag once (inputs are constant for the run)
+var int  ENABLED_TF_CNT  = 0
+var bool ANY_RB_ENABLED  = false
+var bool ANY_FVG_ENABLED = false
+if bar_index == 0
+    int _c = 0
+    bool _rb = false
+    bool _fvg = false
+    for _bb in B
+        if _bb.cfg.show
+            _c += 1
+        if _bb.rb_show
+            _rb := true
+        if _bb.fvg_show
+            _fvg := true
+    ENABLED_TF_CNT  := math.max(_c, 1)
+    ANY_RB_ENABLED  := _rb
+    ANY_FVG_ENABLED := _fvg
+
+FRACTAL_SIDE_HARD_MAX = int(math.floor(MAX_DRAWING_IDS_SOFT / (ENABLED_TF_CNT * 2)))
+
+tf_enabled_by_id(id) =>
+    id == PT_15M ? m15_show : id == PT_1H ? h1_show : id == PT_4H ? h4_show : id == PT_D ? d1_show : id == PT_W ? w1_show : id == PT_M ? mn_show : id == PT_Q ? qtr_show : yr_show
+
+get_fvg_label_inputs_by_id(id) =>
+    bool show = false
+    string lbl = ""
+    string pos = "Посредине"
+    if id == PT_15M
+        show := m15_show_labels
+        lbl  := label_m15
+        pos  := label_pos_m15
+    else if id == PT_1H
+        show := h1_show_labels
+        lbl  := label_h1
+        pos  := label_pos_h1
+    else if id == PT_4H
+        show := h4_show_labels
+        lbl  := label_h4
+        pos  := label_pos_h4
+    else if id == PT_D
+        show := d1_show_labels
+        lbl  := label_d1
+        pos  := label_pos_d1
+    else if id == PT_W
+        show := w1_show_labels
+        lbl  := label_w1
+        pos  := label_pos_w1
+    else if id == PT_M
+        show := mn_show_labels
+        lbl  := label_mn
+        pos  := label_pos_mn
+    else if id == PT_Q
+        show := threeM_show_labels
+        lbl  := label_3m
+        pos  := label_pos_3m
+    else
+        show := twelveM_show_labels
+        lbl  := label_12m
+        pos  := label_pos_12m
+    [show, lbl, pos]
+
+_rb_push(fd, start_t, end_t, hi, lo, op, cl, ht, lt) =>
+    p = Period.new(start_t, end_t, hi, lo, op, cl, ht, lt)
+    if fd.rb_size < MAX_DEPTH
+        array.push(fd.rb, p)
+        fd.rb_size += 1
+    else
+        array.set(fd.rb, fd.rb_head, p)
+        fd.rb_head := (fd.rb_head + 1) % MAX_DEPTH
+
+_rb_get(fd, offset) =>
+    array.get(fd.rb, (fd.rb_head + fd.rb_size - offset) % MAX_DEPTH)
+
+fractal_side_limit(requested) =>
+    math.max(1, math.min(requested, FRACTAL_SIDE_HARD_MAX))
+
+update_display_rank(et, r) =>
+    cur = displayRankMap.get(et)
+    if na(cur) or r > cur
+        displayRankMap.put(et, r)
+
+recalc_display_rank(et) =>
+    best = 0
+    sz = array.size(globalHighs)
+    if sz > 0
+        for i = 0 to sz - 1
+            g = array.get(globalHighs, i)
+            if g.time == et and g.rank > best and tf_enabled_by_id(g.period_id)
+                best := g.rank
+                if best == 8
+                    break
+    if best < 8
+        sz2 = array.size(globalLows)
+        if sz2 > 0
+            for i = 0 to sz2 - 1
+                g = array.get(globalLows, i)
+                if g.time == et and g.rank > best and tf_enabled_by_id(g.period_id)
+                    best := g.rank
+                    if best == 8
+                        break
+    if best > 0
+        displayRankMap.put(et, best)
+    else
+        displayRankMap.remove(et)
+
+best_display_rank_at_time(et) =>
+    v = displayRankMap.get(et)
+    na(v) ? 0 : v
+
+find_registry_index_by_line(reg, ln) =>
+    idx = -1
+    sz = array.size(reg)
+    if sz > 0
+        for i = 0 to sz - 1
+            if array.get(reg, i).ln == ln
+                idx := i
+                break
+    idx
+
+remove_active_line(fd, is_high, ln) =>
+    arr = is_high ? fd.h_active : fd.l_active
+    sz = array.size(arr)
+    if sz > 0
+        for i = sz - 1 to 0
+            if array.get(arr, i).ln == ln
+                array.remove(arr, i)
+                break
+
+same_fractal(a, b) =>
+    a.time == b.time and a.rank == b.rank and a.price == b.price and a.period_id == b.period_id
+
+remove_fractal_ref(arr, g) =>
+    sz = array.size(arr)
+    if sz > 0
+        for i = sz - 1 to 0
+            if same_fractal(array.get(arr, i), g)
+                array.remove(arr, i)
+
+remove_line_from_owner(period_id, is_high, ln, lb) =>
+    for j = 0 to array.size(B) - 1
+        b = array.get(B, j)
+        if b.period_id == period_id
+            remove_active_line(b.fd, is_high, ln)
+            lines_arr  = is_high ? b.fd.h_lines  : b.fd.l_lines
+            labels_arr = is_high ? b.fd.h_labels : b.fd.l_labels
+            il = array.indexof(lines_arr, ln)
+            if il != -1
+                array.remove(lines_arr, il)
+            if not na(lb)
+                ib = array.indexof(labels_arr, lb)
+                if ib != -1
+                    array.remove(labels_arr, ib)
+            break
+
+delete_registry_entry(reg, idx, is_high) =>
+    g = array.get(reg, idx)
+    et = g.time
+    if not na(g.ln)
+        line.delete(g.ln)
+    if not na(g.lb)
+        label.delete(g.lb)
+    remove_line_from_owner(g.period_id, is_high, g.ln, g.lb)
+    if is_high
+        remove_fractal_ref(globalHighActive,  g)
+        remove_fractal_ref(globalHighTouches, g)
+    else
+        remove_fractal_ref(globalLowActive,  g)
+        remove_fractal_ref(globalLowTouches, g)
+    array.remove(reg, idx)
+    recalc_display_rank(et)
+
+purge_lower_at_time(reg, et, keep_rank, is_high) =>
+    sz = array.size(reg)
+    if sz > 0
+        for i = sz - 1 to 0
+            g = array.get(reg, i)
+            if g.time == et and tf_enabled_by_id(g.period_id) and g.rank < keep_rank
+                delete_registry_entry(reg, i, is_high)
+    recalc_display_rank(et)
+
+manage_drawn_items(fd, reg, is_high, max_count) =>
+    lines_arr = is_high ? fd.h_lines : fd.l_lines
+    while array.size(lines_arr) > max_count
+        ln = array.get(lines_arr, 0)
+        idx = find_registry_index_by_line(reg, ln)
+        if idx != -1
+            delete_registry_entry(reg, idx, is_high)
+        else
+            if not na(ln)
+                line.delete(ln)
+            array.shift(lines_arr)
+            labels_arr = is_high ? fd.h_labels : fd.l_labels
+            if array.size(labels_arr) > 0
+                lb = array.shift(labels_arr)
+                if not na(lb)
+                    label.delete(lb)
+    true
+
+remove_active_fvg_by_key(key) =>
+    sz = array.size(fvg_active)
+    if sz > 0
+        for i = sz - 1 to 0
+            if array.get(fvg_active, i).key == key
+                array.remove(fvg_active, i)
+                break
+
+delete_fvg_box(f) =>
+    if not na(f.b)
+        box.delete(f.b)
+        f.b := na
+        _box_count -= 1
+
+hide_fvg_visual(f) =>
+    delete_fvg_box(f)
+    f.is_active := false
+    f.is_visible := false
+    remove_active_fvg_by_key(f.key)
+
+remove_fvg_box_by_key(key) =>
+    sz = array.size(fvg_boxes)
+    if sz > 0
+        for i = sz - 1 to 0
+            f = array.get(fvg_boxes, i)
+            if f.key == key
+                remove_active_fvg_by_key(key)
+                delete_fvg_box(f)
+                array.remove(fvg_boxes, i)
+                break
+
+manage_fvg_tf_capacity(period_id, max_count) =>
+    cnt = 0
+    for f in fvg_boxes
+        if f.period_id == period_id
+            cnt += 1
+    while cnt >= max_count
+        removed = false
+        sz = array.size(fvg_boxes)
+        if sz > 0
+            for i = 0 to sz - 1
+                f = array.get(fvg_boxes, i)
+                if f.period_id == period_id
+                    remove_active_fvg_by_key(f.key)
+                    delete_fvg_box(f)
+                    array.remove(fvg_boxes, i)
+                    cnt -= 1
+                    removed := true
+                    break
+        if not removed
+            break
+
+delete_rb_box(f) =>
+    if not na(f.b)
+        box.delete(f.b)
+        f.b := na
+        _box_count -= 1
+    if not na(f.dbg)
+        label.delete(f.dbg)
+        f.dbg := na
+
+remove_active_rb_by_key(key) =>
+    sz = array.size(rb_active)
+    if sz > 0
+        for i = sz - 1 to 0
+            if array.get(rb_active, i).key == key
+                array.remove(rb_active, i)
+                break
+
+rb_active_has_key(key) =>
+    found = false
+    sz = array.size(rb_active)
+    if sz > 0
+        for i = 0 to sz - 1
+            if array.get(rb_active, i).key == key
+                found := true
+                break
+    found
+
+remove_rb_box_by_key(key) =>
+    sz = array.size(rb_boxes)
+    if sz > 0
+        for i = sz - 1 to 0
+            f = array.get(rb_boxes, i)
+            if f.key == key
+                remove_active_rb_by_key(key)
+                delete_rb_box(f)
+                array.remove(rb_boxes, i)
+                break
+
+manage_rb_tf_capacity(period_id, max_count) =>
+    cnt = 0
+    for f in rb_boxes
+        if f.period_id == period_id
+            cnt += 1
+    while cnt >= max_count
+        removed = false
+        sz = array.size(rb_boxes)
+        if sz > 0
+            for i = 0 to sz - 1
+                f = array.get(rb_boxes, i)
+                if f.period_id == period_id
+                    remove_active_rb_by_key(f.key)
+                    delete_rb_box(f)
+                    array.remove(rb_boxes, i)
+                    cnt -= 1
+                    removed := true
+                    break
+        if not removed
+            break
+
+trim_box_budget() =>
+    while _box_count > MAX_DRAWING_IDS_SOFT
+        removed = false
+        fsz = array.size(fvg_boxes)
+        if fsz > 0
+            for i = 0 to fsz - 1
+                f = array.get(fvg_boxes, i)
+                if not na(f.b) and not f.is_active
+                    hide_fvg_visual(f)
+                    removed := true
+                    break
+        if not removed
+            rsz = array.size(rb_boxes)
+            if rsz > 0
+                for i = 0 to rsz - 1
+                    r = array.get(rb_boxes, i)
+                    if not na(r.b) and not r.is_active
+                        remove_rb_box_by_key(r.key)
+                        removed := true
+                        break
+        if not removed
+            fsz2 = array.size(fvg_boxes)
+            if fsz2 > 0
+                for i = 0 to fsz2 - 1
+                    f = array.get(fvg_boxes, i)
+                    if not na(f.b)
+                        hide_fvg_visual(f)
+                        removed := true
+                        break
+        if not removed
+            rsz2 = array.size(rb_boxes)
+            if rsz2 > 0
+                for i = 0 to rsz2 - 1
+                    r = array.get(rb_boxes, i)
+                    if not na(r.b)
+                        remove_rb_box_by_key(r.key)
+                        removed := true
+                        break
+        if not removed
+            break
+    true
+
+// ────────────────────────────── FVG fill helpers ──────────────────────────────
+
+fvg_is_fully_filled(f, hi, lo) =>
+    f.is_bullish ? lo <= f.bottom_price : hi >= f.top_price
+
+fvg_touch_boundary(f, hi, lo) =>
+    hi >= f.bottom_price and lo <= f.top_price
+
+fvg_contacted_by_either_candle(f, c1h, c1l, c2h, c2l) =>
+    (c1h >= f.bottom_price and c1l <= f.top_price) or (c2h >= f.bottom_price and c2l <= f.top_price)
+
+fvg_not_fully_filled_before(f, t0) =>
+    na(f.full_fill_time) or f.full_fill_time > t0
+
+fvg_fill_depth(f, hi, lo) =>
+    fvg_touch_boundary(f, hi, lo) ? (f.is_bullish ? math.max(0.0, f.top_price - lo) : math.max(0.0, hi - f.bottom_price)) : 0.0
+
+fvg_rb_depth_ok(f, pair_hi, pair_lo, rb_start_time, rb_end_time) =>
+    current_depth = fvg_fill_depth(f, pair_hi, pair_lo)
+    first_contact_in_rb = na(f.touch_time) or (f.touch_time >= rb_start_time and f.touch_time <= rb_end_time)
+    deeper_or_equal = current_depth >= f.max_fill_depth
+    first_contact_in_rb or deeper_or_equal
+
+fvg_formed_by_rb_window(f, rb_start_time, rb_end_time) =>
+    not na(f.formation_end_time) and f.formation_end_time >= rb_start_time and f.formation_end_time <= rb_end_time
+
+update_fvg_fill_state(hi, lo) =>
+    sz = array.size(fvg_boxes)
+    if sz > 0
+        for i = sz - 1 to 0
+            f = array.get(fvg_boxes, i)
+            // skip work on already fully-filled boxes (no further state changes possible)
+            if not na(f.full_fill_time)
+                continue
+            touch = fvg_touch_boundary(f, hi, lo)
+            if touch
+                depth = f.is_bullish ? math.max(0.0, f.top_price - lo) : math.max(0.0, hi - f.bottom_price)
+                if depth > f.max_fill_depth
+                    f.max_fill_depth := depth
+                if na(f.touch_time)
+                    f.touch_time := time
+                if fvg_is_fully_filled(f, hi, lo)
+                    f.full_fill_time := time_close
+                    f.is_active := false
+                    f.has_contact := true
+                    remove_active_fvg_by_key(f.key)
+                    if FVG_DELETE_FILLED
+                        hide_fvg_visual(f)
+
+// ────────────────────────────── RB helpers ──────────────────────────────
+
+rb_touches(f, hi, lo) =>
+    hi >= f.bottom_price and lo <= f.top_price
+
+rb_is_fully_filled(f, hi, lo) =>
+    f.is_bullish ? lo <= f.bottom_price : hi >= f.top_price
+
+rb_pair_contacts_price(price, c1, c2) =>
+    (c1.high >= price and c1.low <= price) or (c2.high >= price and c2.low <= price)
+
+rb_should_stop_extend(f, hi, lo) =>
+    not f.allow_extend ? true : RB_EXTEND_TYPE == "До первого контакта" ? rb_touches(f, hi, lo) : RB_EXTEND_TYPE == "До 75% заполнения" ? (f.is_bullish ? lo <= f.quarter_75_price : hi >= f.quarter_75_price) : RB_EXTEND_TYPE == "До 500% заполнения" ? (f.is_bullish ? lo <= f.mid_price : hi >= f.mid_price) : RB_EXTEND_TYPE == "До 25% заполнения" ? (f.is_bullish ? lo <= f.quarter_25_price : hi >= f.quarter_25_price) : RB_EXTEND_TYPE == "До полного заполнения" ? rb_is_fully_filled(f, hi, lo) : false
+
+rb_context_ok(left_candle, right_candle, first_candle, second_candle, is_bearish) =>
+    refHigh = math.max(first_candle.high, second_candle.high)
+    refLow  = math.min(first_candle.low,  second_candle.low)
+    is_bearish ? (left_candle.high <= refHigh and right_candle.high <= refHigh) : (left_candle.low >= refLow and right_candle.low >= refLow)
+
+next_rb_key(period_id, c0, c1, c2, c3, is_bullish) =>
+    str.tostring(period_id) + "|" + str.tostring(c0.start_time) + "|" + str.tostring(c1.start_time) + "|" + str.tostring(c2.start_time) + "|" + str.tostring(c3.start_time) + "|" + (is_bullish ? "B" : "S")
+
+find_rb_index_by_key(key) =>
+    idx = -1
+    sz = array.size(rb_boxes)
+    if sz > 0
+        for i = 0 to sz - 1
+            if array.get(rb_boxes, i).key == key
+                idx := i
+                break
+    idx
+
+rb_fvg_origin_ok_for_window(f, c0, c1, c2, c3) =>
+    formed_in_rb_window      = fvg_formed_by_rb_window(f, c0.start_time, c3.end_time)
+    formed_after_c1_close    = not na(f.formation_end_time) and f.formation_end_time >= c1.end_time and f.formation_end_time <= c2.end_time
+    formed_after_c2_close    = not na(f.formation_end_time) and f.formation_end_time >= c2.end_time and f.formation_end_time <= c3.end_time
+    c2_touched               = fvg_contacted_by_either_candle(f, c2.high, c2.low, c2.high, c2.low)
+    c3_touched               = fvg_contacted_by_either_candle(f, c3.high, c3.low, c3.high, c3.low)
+    in_window_allowed        = formed_in_rb_window and ((formed_after_c1_close and c2_touched) or (formed_after_c2_close and c3_touched))
+    outside_window_allowed   = not formed_in_rb_window
+    outside_window_allowed or in_window_allowed
+
+dbg_add_event_by_rank(events, rank, txt) =>
+    idx = int(math.max(0, math.min(7, rank - 1)))
+    prev = array.get(events, idx)
+    array.set(events, idx, rb_join(prev, txt))
+
+dbg_combo_type_from_parts(fr_counts, fvg_events, current_rank) =>
+    cur_idx  = int(math.max(0, math.min(7, current_rank - 1)))
+    prev_idx = cur_idx - 1
+    next_idx = cur_idx + 1
+    fr_cur   = array.get(fr_counts, cur_idx) > 0
+    fr_prev  = prev_idx >= 0 ? array.get(fr_counts, prev_idx) > 0 : false
+    fvg_cur  = array.get(fvg_events, cur_idx) != ""
+    fvg_next = next_idx <= 7 ? array.get(fvg_events, next_idx) != "" : false
+    has_same = fr_cur and fvg_cur
+    has_adj  = fr_cur and fvg_next
+    has_prev = fr_prev and fvg_cur
+    has_prev ? 3 : has_adj ? 2 : has_same ? 1 : 0
+
+dbg_reason_text(period_id, events) =>
+    body = ""
+    for r = 1 to 8
+        ev = array.get(events, r - 1)
+        if ev != ""
+            body := rb_join(body, ev)
+    rb_dbg_prefix_id(period_id) + body
+
+fvg_dbg_fill_tag(f, pair_hi, pair_lo) =>
+    gap = math.max(f.top_price - f.bottom_price, syminfo.mintick)
+    depth = math.min(gap, fvg_fill_depth(f, pair_hi, pair_lo))
+    pct = int(math.max(0, math.min(100, int(math.round(depth / gap * 100.0)))))
+    fvg_is_fully_filled(f, pair_hi, pair_lo) ? "(FF)" : "(" + str.tostring(pct) + "%)"
+
+build_bear_rb_debug(period_id, higher_id, lower_id, c0, c1, c2, c3, pair_hi, pair_lo) =>
+    fr_counts  = array.new_int(8, 0)
+    fvg_events = array.new_string(8, "")
+    events     = array.new_string(8, "")
+    szT = array.size(globalHighTouches)
+    if szT > 0
+        for i = szT - 1 to 0
+            gf = array.get(globalHighTouches, i)
+            if not na(gf.touch_time) and gf.touch_time < c1.start_time
+                break
+            same_tf = gf.period_id == lower_id or gf.period_id == period_id or gf.period_id == higher_id
+            ok = same_tf and not na(gf.touch_time) and gf.touch_time >= c1.start_time and gf.touch_time <= c2.end_time and rb_pair_contacts_price(gf.price, c1, c2) and c1.close <= gf.price and c2.close <= gf.price
+            if ok
+                idx = int(math.max(0, math.min(7, gf.rank - 1)))
+                array.set(fr_counts, idx, array.get(fr_counts, idx) + 1)
+    for f in fvg_boxes
+        same_tf = f.period_id == period_id or f.period_id == higher_id
+        if same_tf and not f.is_bullish
+            origin_ok = rb_fvg_origin_ok_for_window(f, c0, c1, c2, c3)
+            contact_ok = fvg_contacted_by_either_candle(f, c0.high, c0.low, c1.high, c1.low) or fvg_contacted_by_either_candle(f, c2.high, c2.low, c3.high, c3.low)
+            if origin_ok and contact_ok and fvg_not_fully_filled_before(f, c0.start_time) and c1.close < f.top_price and c2.close < f.top_price and fvg_rb_depth_ok(f, pair_hi, pair_lo, c0.start_time, c3.end_time)
+                r = f.period_id + 1
+                dbg_add_event_by_rank(fvg_events, r, f.period_tf_label + " FVG" + fvg_dbg_fill_tag(f, pair_hi, pair_lo))
+    cur_rank = period_id + 1
+    cur_idx  = cur_rank - 1
+    prev_idx = cur_idx - 1
+    if prev_idx >= 0
+        has_cur_fvg = array.get(fvg_events, cur_idx) != ""
+        if not has_cur_fvg
+            array.set(fr_counts, prev_idx, 0)
+    for r = 1 to 8
+        idx = r - 1
+        fr_cnt   = array.get(fr_counts, idx)
+        fvg_txt  = array.get(fvg_events, idx)
+        fvg_next = r < 8 ? array.get(fvg_events, idx + 1) : ""
+        if fr_cnt > 0 and fvg_txt != "" and fvg_next != ""
+            fvg_txt := ""
+        fr_cur_cnt = array.get(fr_counts, cur_idx)
+        fvg_cur_next = cur_idx < 7 ? array.get(fvg_events, cur_idx + 1) != "" : false
+        if r == cur_rank - 1 and fr_cur_cnt > 0 and fvg_cur_next
+            fr_cnt := 0
+        tf_lbl = tf_short_by_rank(r)
+        fr_txt = fr_cnt > 0 ? (fr_cnt == 1 ? tf_lbl + " FH" : tf_lbl + " FHx" + str.tostring(fr_cnt)) : ""
+        array.set(events, idx, rb_join(fr_txt, fvg_txt))
+    [dbg_reason_text(period_id, events), dbg_combo_type_from_parts(fr_counts, fvg_events, cur_rank)]
+
+build_bull_rb_debug(period_id, higher_id, lower_id, c0, c1, c2, c3, pair_hi, pair_lo) =>
+    fr_counts  = array.new_int(8, 0)
+    fvg_events = array.new_string(8, "")
+    events     = array.new_string(8, "")
+    szT = array.size(globalLowTouches)
+    if szT > 0
+        for i = szT - 1 to 0
+            gf = array.get(globalLowTouches, i)
+            if not na(gf.touch_time) and gf.touch_time < c1.start_time
+                break
+            same_tf = gf.period_id == lower_id or gf.period_id == period_id or gf.period_id == higher_id
+            ok = same_tf and not na(gf.touch_time) and gf.touch_time >= c1.start_time and gf.touch_time <= c2.end_time and rb_pair_contacts_price(gf.price, c1, c2) and c1.close >= gf.price and c2.close >= gf.price
+            if ok
+                idx = int(math.max(0, math.min(7, gf.rank - 1)))
+                array.set(fr_counts, idx, array.get(fr_counts, idx) + 1)
+    for f in fvg_boxes
+        same_tf = f.period_id == period_id or f.period_id == higher_id
+        if same_tf and f.is_bullish
+            origin_ok = rb_fvg_origin_ok_for_window(f, c0, c1, c2, c3)
+            contact_ok = fvg_contacted_by_either_candle(f, c0.high, c0.low, c1.high, c1.low) or fvg_contacted_by_either_candle(f, c2.high, c2.low, c3.high, c3.low)
+            if origin_ok and contact_ok and fvg_not_fully_filled_before(f, c0.start_time) and c1.close > f.bottom_price and c2.close > f.bottom_price and fvg_rb_depth_ok(f, pair_hi, pair_lo, c0.start_time, c3.end_time)
+                r = f.period_id + 1
+                dbg_add_event_by_rank(fvg_events, r, f.period_tf_label + " FVG" + fvg_dbg_fill_tag(f, pair_hi, pair_lo))
+    cur_rank = period_id + 1
+    cur_idx  = cur_rank - 1
+    prev_idx = cur_idx - 1
+    if prev_idx >= 0
+        has_cur_fvg = array.get(fvg_events, cur_idx) != ""
+        if not has_cur_fvg
+            array.set(fr_counts, prev_idx, 0)
+    for r = 1 to 8
+        idx = r - 1
+        fr_cnt   = array.get(fr_counts, idx)
+        fvg_txt  = array.get(fvg_events, idx)
+        fvg_next = r < 8 ? array.get(fvg_events, idx + 1) : ""
+        if fr_cnt > 0 and fvg_txt != "" and fvg_next != ""
+            fvg_txt := ""
+        fr_cur_cnt = array.get(fr_counts, cur_idx)
+        fvg_cur_next = cur_idx < 7 ? array.get(fvg_events, cur_idx + 1) != "" : false
+        if r == cur_rank - 1 and fr_cur_cnt > 0 and fvg_cur_next
+            fr_cnt := 0
+        tf_lbl = tf_short_by_rank(r)
+        fr_txt = fr_cnt > 0 ? (fr_cnt == 1 ? tf_lbl + " FL" : tf_lbl + " FLx" + str.tostring(fr_cnt)) : ""
+        array.set(events, idx, rb_join(fr_txt, fvg_txt))
+    [dbg_reason_text(period_id, events), dbg_combo_type_from_parts(fr_counts, fvg_events, cur_rank)]
+
+upsert_rb_box_by_key(key, rb_start_time, right_time, top, bottom, is_bullish, period_id, period_start_time, max_count, style_enum, width, reason_txt, show_reason, visible, dbg_combo_type) =>
+    if not visible
+        remove_rb_box_by_key(key)
+    else
+        bx_color = is_bullish ? RB_BULL_COLOR : RB_BEAR_COLOR
+        use_adj  = dbg_combo_type == 2 and RB_DEBUG_ADJ_HIGHLIGHT
+        use_same = dbg_combo_type == 1 and RB_DEBUG_SAME_HIGHLIGHT
+        use_prev = dbg_combo_type == 3 and RB_DEBUG_PREV_HIGHLIGHT
+        combo_highlight = use_adj or use_same or use_prev
+        combo_color = use_prev ? RB_DEBUG_PREV_COLOR : use_adj ? RB_DEBUG_ADJ_COLOR : use_same ? RB_DEBUG_SAME_COLOR : bx_color
+        box_color    = color.new(combo_color, RB_TRANSP)
+        border_color = combo_highlight ? color.new(combo_color, 40) : color.new(bx_color, 40)
+        mid = (top + bottom) * 0.5
+        gap = top - bottom
+        q25 = is_bullish ? bottom + gap * 0.25 : top - gap * 0.25
+        q75 = is_bullish ? bottom + gap * 0.75 : top - gap * 0.75
+        x1 = rb_start_time
+        x2 = right_time
+        dbg_y = is_bullish ? bottom : top
+        dbg_style = is_bullish ? label.style_label_up : label.style_label_down
+        dbg_color = combo_highlight ? combo_color : bx_color
+        idx = find_rb_index_by_key(key)
+        if idx == -1
+            manage_rb_tf_capacity(period_id, max_count)
+            b = box.new(left=x1, top=top, right=x2, bottom=bottom, xloc=xloc.bar_time, bgcolor=box_color, border_color=border_color, border_width=width, border_style=style_enum, text="", text_color=bx_color, text_size=G_LABEL_SIZE_OPT)
+            _box_count += 1
+            label dbg = na
+            if show_reason and reason_txt != ""
+                dbg := label.new(x2, dbg_y, reason_txt, xloc=xloc.bar_time, style=dbg_style, color=color.new(color.black, 100), textcolor=dbg_color, size=size.small)
+            can_extend = RB_EXTEND_TYPE != "Не продлевать"
+            f = RejectionBlock.new(b, top, bottom, mid, q25, q75, can_extend, can_extend, is_bullish, false, visible, period_id, rb_start_time, right_time, period_start_time, key, dbg, dbg_combo_type)
+            array.push(rb_boxes, f)
+            array.push(rb_active, f)
+            trim_box_budget()
+        else
+            f = array.get(rb_boxes, idx)
+            if not na(f.b)
+                box.set_left(f.b, x1)
+                box.set_right(f.b, x2)
+                box.set_top(f.b, top)
+                box.set_bottom(f.b, bottom)
+                box.set_bgcolor(f.b, box_color)
+                box.set_border_color(f.b, border_color)
+                box.set_border_width(f.b, width)
+                box.set_border_style(f.b, style_enum)
+            else
+                f.b := box.new(left=x1, top=top, right=x2, bottom=bottom, xloc=xloc.bar_time, bgcolor=box_color, border_color=border_color, border_width=width, border_style=style_enum, text="", text_color=bx_color, text_size=G_LABEL_SIZE_OPT)
+                _box_count += 1
+            if show_reason and reason_txt != ""
+                if na(f.dbg)
+                    f.dbg := label.new(x2, dbg_y, reason_txt, xloc=xloc.bar_time, style=dbg_style, color=color.new(color.black, 100), textcolor=dbg_color, size=size.small)
+                else
+                    label.set_xy(f.dbg, x2, dbg_y)
+                    label.set_text(f.dbg, reason_txt)
+                    label.set_textcolor(f.dbg, dbg_color)
+                    label.set_style(f.dbg, dbg_style)
+            else if not na(f.dbg)
+                label.delete(f.dbg)
+                f.dbg := na
+            f.top_price := top
+            f.bottom_price := bottom
+            f.mid_price := mid
+            f.quarter_25_price := q25
+            f.quarter_75_price := q75
+            f.allow_extend := RB_EXTEND_TYPE != "Не продлевать"
+            f.is_active := f.allow_extend and (f.is_active or not f.has_contact)
+            f.is_bullish := is_bullish
+            f.is_visible := visible
+            f.period_id := period_id
+            f.formation_time := rb_start_time
+            f.formation_end_time := right_time
+            f.period_start_time := period_start_time
+            f.key := key
+            f.dbg_combo_type := dbg_combo_type
+            if f.is_active and not rb_active_has_key(f.key)
+                array.push(rb_active, f)
+            array.set(rb_boxes, idx, f)
+            trim_box_budget()
+    true
+
+choose_bear_fractal(period_id, higher_id, lower_id, c0, c1, c2, c3) =>
+    float level = na
+    string tf = ""
+    int best_rank = 0
+    sz = array.size(globalHighTouches)
+    if sz > 0
+        for i = sz - 1 to 0
+            gf = array.get(globalHighTouches, i)
+            if not na(gf.touch_time) and gf.touch_time < c1.start_time
+                break
+            same_tf = gf.period_id == lower_id or gf.period_id == period_id or gf.period_id == higher_id
+            if same_tf and not na(gf.touch_time) and gf.touch_time >= c1.start_time and gf.touch_time <= c2.end_time and rb_pair_contacts_price(gf.price, c1, c2) and c1.close <= gf.price and c2.close <= gf.price
+                better_rank = gf.rank > best_rank
+                same_rank_better = gf.rank == best_rank and (na(level) or gf.price > level)
+                if better_rank or same_rank_better
+                    level := gf.price
+                    best_rank := gf.rank
+                    tf := tf_short_for_id(gf.period_id)
+    [level, tf, best_rank]
+
+choose_bull_fractal(period_id, higher_id, lower_id, c0, c1, c2, c3) =>
+    float level = na
+    string tf = ""
+    int best_rank = 0
+    sz = array.size(globalLowTouches)
+    if sz > 0
+        for i = sz - 1 to 0
+            gf = array.get(globalLowTouches, i)
+            if not na(gf.touch_time) and gf.touch_time < c1.start_time
+                break
+            same_tf = gf.period_id == lower_id or gf.period_id == period_id or gf.period_id == higher_id
+            if same_tf and not na(gf.touch_time) and gf.touch_time >= c1.start_time and gf.touch_time <= c2.end_time and rb_pair_contacts_price(gf.price, c1, c2) and c1.close >= gf.price and c2.close >= gf.price
+                better_rank = gf.rank > best_rank
+                same_rank_better = gf.rank == best_rank and (na(level) or gf.price < level)
+                if better_rank or same_rank_better
+                    level := gf.price
+                    best_rank := gf.rank
+                    tf := tf_short_for_id(gf.period_id)
+    [level, tf, best_rank]
+
+choose_bear_fvg(period_id, higher_id, c0, c1, c2, c3, pair_hi, pair_lo) =>
+    float level = na
+    string tf = ""
+    int best_rank = 0
+    for f in fvg_boxes
+        if (f.period_id == period_id or f.period_id == higher_id) and not f.is_bullish
+            origin_ok = rb_fvg_origin_ok_for_window(f, c0, c1, c2, c3)
+            contact_ok = fvg_contacted_by_either_candle(f, c0.high, c0.low, c1.high, c1.low) or fvg_contacted_by_either_candle(f, c2.high, c2.low, c3.high, c3.low)
+            if origin_ok and contact_ok and fvg_not_fully_filled_before(f, c0.start_time) and c1.close < f.top_price and c2.close < f.top_price and fvg_rb_depth_ok(f, pair_hi, pair_lo, c0.start_time, c3.end_time)
+                r = f.period_id + 1
+                better_rank = r > best_rank
+                same_rank_better = r == best_rank and (na(level) or f.top_price > level)
+                if better_rank or same_rank_better
+                    level := f.top_price
+                    best_rank := r
+                    tf := f.period_tf_label
+    [level, tf, best_rank]
+
+choose_bull_fvg(period_id, higher_id, c0, c1, c2, c3, pair_hi, pair_lo) =>
+    float level = na
+    string tf = ""
+    int best_rank = 0
+    for f in fvg_boxes
+        if (f.period_id == period_id or f.period_id == higher_id) and f.is_bullish
+            origin_ok = rb_fvg_origin_ok_for_window(f, c0, c1, c2, c3)
+            contact_ok = fvg_contacted_by_either_candle(f, c0.high, c0.low, c1.high, c1.low) or fvg_contacted_by_either_candle(f, c2.high, c2.low, c3.high, c3.low)
+            if origin_ok and contact_ok and fvg_not_fully_filled_before(f, c0.start_time) and c1.close > f.bottom_price and c2.close > f.bottom_price and fvg_rb_depth_ok(f, pair_hi, pair_lo, c0.start_time, c3.end_time)
+                r = f.period_id + 1
+                better_rank = r > best_rank
+                same_rank_better = r == best_rank and (na(level) or f.bottom_price < level)
+                if better_rank or same_rank_better
+                    level := f.bottom_price
+                    best_rank := r
+                    tf := f.period_tf_label
+    [level, tf, best_rank]
+
+has_current_tf_fvg_for_rb(period_id, is_bullish, c0, c1, c2, c3, pair_hi, pair_lo) =>
+    found = false
+    for f in fvg_boxes
+        if f.period_id == period_id and f.is_bullish == is_bullish
+            origin_ok = rb_fvg_origin_ok_for_window(f, c0, c1, c2, c3)
+            close_ok = is_bullish ? (c1.close > f.bottom_price and c2.close > f.bottom_price) : (c1.close < f.top_price and c2.close < f.top_price)
+            contact_ok = fvg_contacted_by_either_candle(f, c0.high, c0.low, c1.high, c1.low) or fvg_contacted_by_either_candle(f, c2.high, c2.low, c3.high, c3.low)
+            if origin_ok and contact_ok and fvg_not_fully_filled_before(f, c0.start_time) and close_ok and fvg_rb_depth_ok(f, pair_hi, pair_lo, c0.start_time, c3.end_time)
+                found := true
+                break
+    found
+
+check_rejection_block(period_id, higher_id, lower_id, c0, c1, c2, c3, max_count, style_enum, width, visible) =>
+    if visible and not na(c1.open) and not na(c2.open)
+        bearish_form = c1.close > c1.open and c2.close < c2.open and rb_context_ok(c0, c3, c1, c2, true)
+        bullish_form = c1.close < c1.open and c2.close > c2.open and rb_context_ok(c0, c3, c1, c2, false)
+
+        // Build keys only if we need to reference (we always do for clean-up of previous state)
+        bear_key = next_rb_key(period_id, c0, c1, c2, c3, false)
+        bull_key = next_rb_key(period_id, c0, c1, c2, c3, true)
+
+        // Pre-compute pair extremes once for all helpers below
+        pair_hi = math.max(math.max(c0.high, c1.high), math.max(c2.high, c3.high))
+        pair_lo = math.min(math.min(c0.low,  c1.low),  math.min(c2.low,  c3.low))
+
+        cur_rank = period_id + 1
+
+        if bearish_form
+            [fr_level, fractal_tf, _fr_rank] = choose_bear_fractal(period_id, higher_id, lower_id, c0, c1, c2, c3)
+            [fv_level, fvg_tf, _fv_rank]    = choose_bear_fvg(period_id, higher_id, c0, c1, c2, c3, pair_hi, pair_lo)
+
+            fr_is_prev = not na(fr_level) and _fr_rank == cur_rank - 1
+            if fr_is_prev and not has_current_tf_fvg_for_rb(period_id, false, c0, c1, c2, c3, pair_hi, pair_lo)
+                fr_level := na
+                fractal_tf := ""
+                _fr_rank := 0
+
+            level = na(fr_level) ? fv_level : na(fv_level) ? fr_level : math.max(fr_level, fv_level)
+            if not na(level)
+                top_ = math.max(c1.high, c2.high)
+                bottom_ = c1.close
+                if top_ > bottom_
+                    use_fr = not na(fr_level) and (na(fv_level) or _fr_rank > _fv_rank or (_fr_rank == _fv_rank and fr_level >= fv_level))
+                    use_fv = not na(fv_level) and (na(fr_level) or _fv_rank > _fr_rank or (_fv_rank == _fr_rank and fv_level >= fr_level))
+                    fr_reason = use_fr and fractal_tf != "" ? fractal_tf + " FH"  : ""
+                    fv_reason = use_fv and fvg_tf      != "" ? fvg_tf      + " FVG" : ""
+                    compact_reason = rb_dbg_prefix_id(period_id) + rb_join(fr_reason, fv_reason)
+
+                    string reason     = compact_reason
+                    int    combo_type = 0
+                    bool   show_reason = false
+                    if RB_DEBUG_MODE
+                        [full_reason, ct] = build_bear_rb_debug(period_id, higher_id, lower_id, c0, c1, c2, c3, pair_hi, pair_lo)
+                        reason     := full_reason
+                        combo_type := ct
+                        show_reason := RB_DEBUG_ON_BOX
+                    upsert_rb_box_by_key(bear_key, c1.start_time, c2.end_time, top_, bottom_, false, period_id, c1.start_time, max_count, style_enum, width, reason, show_reason, visible, combo_type)
+            else
+                remove_rb_box_by_key(bear_key)
+        else
+            remove_rb_box_by_key(bear_key)
+
+        if bullish_form
+            [fr_level, fractal_tf, _fr_rank] = choose_bull_fractal(period_id, higher_id, lower_id, c0, c1, c2, c3)
+            [fv_level, fvg_tf, _fv_rank]    = choose_bull_fvg(period_id, higher_id, c0, c1, c2, c3, pair_hi, pair_lo)
+
+            fr_is_prev = not na(fr_level) and _fr_rank == cur_rank - 1
+            if fr_is_prev and not has_current_tf_fvg_for_rb(period_id, true, c0, c1, c2, c3, pair_hi, pair_lo)
+                fr_level := na
+                fractal_tf := ""
+                _fr_rank := 0
+
+            level = na(fr_level) ? fv_level : na(fv_level) ? fr_level : math.min(fr_level, fv_level)
+            if not na(level)
+                top_    = c1.close
+                bottom_ = math.min(c1.low, c2.low)
+                if top_ > bottom_
+                    use_fr = not na(fr_level) and (na(fv_level) or _fr_rank > _fv_rank or (_fr_rank == _fv_rank and fr_level <= fv_level))
+                    use_fv = not na(fv_level) and (na(fr_level) or _fv_rank > _fr_rank or (_fv_rank == _fr_rank and fv_level <= fr_level))
+                    fr_reason = use_fr and fractal_tf != "" ? fractal_tf + " FL"  : ""
+                    fv_reason = use_fv and fvg_tf      != "" ? fvg_tf      + " FVG" : ""
+                    compact_reason = rb_dbg_prefix_id(period_id) + rb_join(fr_reason, fv_reason)
+
+                    string reason     = compact_reason
+                    int    combo_type = 0
+                    bool   show_reason = false
+                    if RB_DEBUG_MODE
+                        [full_reason, ct] = build_bull_rb_debug(period_id, higher_id, lower_id, c0, c1, c2, c3, pair_hi, pair_lo)
+                        reason     := full_reason
+                        combo_type := ct
+                        show_reason := RB_DEBUG_ON_BOX
+                    upsert_rb_box_by_key(bull_key, c1.start_time, c2.end_time, top_, bottom_, true, period_id, c1.start_time, max_count, style_enum, width, reason, show_reason, visible, combo_type)
+            else
+                remove_rb_box_by_key(bull_key)
+        else
+            remove_rb_box_by_key(bull_key)
+    true
+
+// ────────────────────────────── FVG creation ──────────────────────────────
+
+next_fvg_key(period_id, t, top, bottom, is_bullish) =>
+    str.tostring(period_id) + "|" + str.tostring(t) + "|" + str.tostring(top) + "|" + str.tostring(bottom) + "|" + (is_bullish ? "B" : "S")
+
+update_fvg_right(f, x) =>
+    if not na(f.b)
+        box.set_right(f.b, x)
+
+update_rb_right(f, x) =>
+    if not na(f.b)
+        box.set_right(f.b, x)
+
+check_fvg_contact(f, hi, lo) =>
+    hi >= f.bottom_price and lo <= f.top_price
+
+fvg_should_stop_extend(f, hi, lo) =>
+    not f.allow_extend ? true : FVG_EXTEND_TYPE == "До первого контакта" ? check_fvg_contact(f, hi, lo) : FVG_EXTEND_TYPE == "До 75% заполнения" ? (f.is_bullish ? lo <= f.quarter_75_price : hi >= f.quarter_75_price) : FVG_EXTEND_TYPE == "До 500% заполнения" ? (f.is_bullish ? lo <= f.mid_price : hi >= f.mid_price) : FVG_EXTEND_TYPE == "До 25% заполнения" ? (f.is_bullish ? lo <= f.quarter_25_price : hi >= f.quarter_25_price) : FVG_EXTEND_TYPE == "До полного заполнения" ? fvg_is_fully_filled(f, hi, lo) : false
+
+fvg_label_color(is_bullish) =>
+    color.new(is_bullish ? G_LOW_COLOR : G_HIGH_COLOR, G_TRANSP)
+
+fvg_label_contact_color(is_bullish) =>
+    G_USE_CROSS ? color.new(G_CROSS_COLOR, G_CROSS_TRANSP) : fvg_label_color(is_bullish)
+
+create_fvg_box(fvg_start_time, right_time, top, bottom, is_bullish, period_id, period_start_time, formation_end_time, max_count, style_enum, width, visible) =>
+    [show_labels, lbl_txt, pos] = get_fvg_label_inputs_by_id(period_id)
+    manage_fvg_tf_capacity(period_id, max_count)
+    bx_color = is_bullish ? FVG_BULL_COLOR : FVG_BEAR_COLOR
+    mid = (top + bottom) * 0.5
+    gap = top - bottom
+    q25 = is_bullish ? bottom + gap * 0.25 : top - gap * 0.25
+    q75 = is_bullish ? bottom + gap * 0.75 : top - gap * 0.75
+    x1 = FVG_START_MODE == "От начала периода" ? period_start_time : fvg_start_time
+    x2 = FVG_EXTEND_TYPE != "Не продлевать" ? time : right_time
+    txt = visible and show_labels ? lbl_txt : ""
+    box b = na
+    if visible
+        b := box.new(left=x1, top=top, right=x2, bottom=bottom, xloc=xloc.bar_time, bgcolor=color.new(bx_color, FVG_TRANSP), border_color=color.rgb(0,0,0,100), border_width=width, border_style=style_enum, text=txt, text_color=fvg_label_color(is_bullish), text_size=G_LABEL_SIZE_OPT, text_halign=align_opt(pos))
+        _box_count += 1
+    key = next_fvg_key(period_id, fvg_start_time, top, bottom, is_bullish)
+    f = FVGBox.new(b, top, bottom, mid, q25, q75, FVG_EXTEND_TYPE != "Не продлевать", visible, is_bullish, false, visible, period_id, tf_short_for_id(period_id), fvg_start_time, formation_end_time, period_start_time, key, na, na, 0.0)
+    array.push(fvg_boxes, f)
+    if visible and not na(b)
+        array.push(fvg_active, f)
+        trim_box_budget()
+    true
+
+check_fvg(fd, period_id, max_count, style_enum, width, visible) =>
+    if fd.rb_size >= 3
+        p1 = _rb_get(fd, 3)
+        p3 = _rb_get(fd, 1)
+        if p1.high < p3.low
+            create_fvg_box(p1.high_time, p3.low_time, p3.low, p1.high, true, period_id, p1.start_time, p3.end_time, max_count, style_enum, width, visible)
+        else if p1.low > p3.high
+            create_fvg_box(p1.low_time, p3.high_time, p1.low, p3.high, false, period_id, p1.start_time, p3.end_time, max_count, style_enum, width, visible)
+
+// ────────────────────────────── per-bar updates ──────────────────────────────
+
+update_active_rbs(h, l, t) =>
+    // Walk rb_active in reverse, removing deactivated entries in-place.
+    array.clear(_rb_keys_to_delete)
+    sz = array.size(rb_active)
+    if sz > 0
+        for i = sz - 1 to 0
+            f = array.get(rb_active, i)
+            if not f.is_active
+                array.remove(rb_active, i)
+                continue
+            can_touch = na(f.formation_end_time) ? true : t > f.formation_end_time
+            touched = can_touch and rb_touches(f, h, l)
+            if touched and not f.has_contact
+                baseColor = f.is_bullish ? RB_BULL_COLOR : RB_BEAR_COLOR
+                use_adj  = f.dbg_combo_type == 2 and RB_DEBUG_ADJ_HIGHLIGHT
+                use_same = f.dbg_combo_type == 1 and RB_DEBUG_SAME_HIGHLIGHT
+                use_prev = f.dbg_combo_type == 3 and RB_DEBUG_PREV_HIGHLIGHT
+                combo_highlight = RB_DEBUG_MODE and (use_adj or use_same or use_prev)
+                combo_color = use_prev ? RB_DEBUG_PREV_COLOR : use_adj ? RB_DEBUG_ADJ_COLOR : use_same ? RB_DEBUG_SAME_COLOR : baseColor
+                bgColor = f.is_visible ? (combo_highlight ? color.new(combo_color, RB_TRANSP) : RB_USE_CROSS ? color.new(RB_CROSS_COLOR, RB_CROSS_TRANSP) : color.new(baseColor, RB_TRANSP)) : color.new(baseColor, 100)
+                border_color = combo_highlight ? color.new(combo_color, 40) : color.new(baseColor, 40)
+                if not na(f.b)
+                    box.set_bgcolor(f.b, bgColor)
+                    box.set_border_color(f.b, border_color)
+                f.has_contact := true
+            stop_extend = touched and rb_should_stop_extend(f, h, l)
+            if f.allow_extend
+                update_rb_right(f, t)
+            if stop_extend
+                f.is_active := false
+                if RB_DELETE_FILLED and rb_is_fully_filled(f, h, l)
+                    array.push(_rb_keys_to_delete, f.key)
+                array.remove(rb_active, i)
+    dsz = array.size(_rb_keys_to_delete)
+    if dsz > 0
+        for i = 0 to dsz - 1
+            remove_rb_box_by_key(array.get(_rb_keys_to_delete, i))
+
+update_rb_fill_state(h, l) =>
+    if RB_DELETE_FILLED
+        sz = array.size(rb_boxes)
+        if sz > 0
+            for i = sz - 1 to 0
+                f = array.get(rb_boxes, i)
+                if rb_is_fully_filled(f, h, l)
+                    remove_rb_box_by_key(f.key)
+
+update_active_fvgs(h, l, t) =>
+    sz = array.size(fvg_active)
+    if sz > 0
+        for i = sz - 1 to 0
+            f = array.get(fvg_active, i)
+            contacted = check_fvg_contact(f, h, l)
+            if contacted
+                stop_reached = fvg_should_stop_extend(f, h, l)
+                if stop_reached and not f.has_contact
+                    baseColor = f.is_bullish ? FVG_BULL_COLOR : FVG_BEAR_COLOR
+                    bgColor = f.is_visible ? (FVG_USE_CROSS ? color.new(FVG_CROSS_COLOR, FVG_CROSS_TRANSP) : color.new(baseColor, FVG_TRANSP)) : color.new(baseColor, 100)
+                    txtColor = f.is_visible ? fvg_label_contact_color(f.is_bullish) : color.new(baseColor, 100)
+                    if not na(f.b)
+                        box.set_bgcolor(f.b, bgColor)
+                        box.set_text_color(f.b, txtColor)
+                    f.has_contact := true
+                if stop_reached
+                    if f.allow_extend
+                        update_fvg_right(f, t)
+                    f.is_active := false
+                    array.remove(fvg_active, i)
+                    if FVG_DELETE_FILLED and fvg_is_fully_filled(f, h, l)
+                        hide_fvg_visual(f)
+                else if f.allow_extend
+                    update_fvg_right(f, t)
+            else if f.allow_extend
+                update_fvg_right(f, t)
+
+register_fractal(reg, active_reg, g) =>
+    array.push(reg, g)
+    array.push(active_reg, g)
+
+manage_fractal_registry_capacity(reg, period_id, max_count, is_high) =>
+    cnt = 0
+    for g in reg
+        if g.period_id == period_id
+            cnt += 1
+    while cnt > max_count
+        removed = false
+        sz = array.size(reg)
+        if sz > 0
+            for i = 0 to sz - 1
+                g = array.get(reg, i)
+                if g.period_id == period_id
+                    delete_registry_entry(reg, i, is_high)
+                    cnt -= 1
+                    removed := true
+                    break
+        if not removed
+            break
+
+check_fractals(fd, cfg, label_txt, t, style_enum, highC, lowC, crossC, rank, labelSize, period_id, visible) =>
+    if fd.rb_size >= 5
+        p5 = _rb_get(fd, 5)
+        p4 = _rb_get(fd, 4)
+        p3 = _rb_get(fd, 3)
+        p2 = _rb_get(fd, 2)
+        p1 = _rb_get(fd, 1)
+        dispHigh  = visible ? highC  : color.new(highC,  100)
+        dispLow   = visible ? lowC   : color.new(lowC,   100)
+        dispCross = visible ? crossC : color.new(crossC, 100)
+        max_count = fractal_side_limit(cfg.count)
+
+        if p3.high > p5.high and p3.high > p4.high and p3.high > p2.high and p3.high > p1.high
+            etH = p3.high_time
+            current_best = best_display_rank_at_time(etH)
+            if visible and rank >= current_best
+                if rank > current_best
+                    purge_lower_at_time(globalHighs, etH, rank, true)
+                    update_display_rank(etH, rank)
+                ln = line.new(etH, p3.high, t, p3.high, xloc=xloc.bar_time, color=dispHigh, style=style_enum, width=cfg.width)
+                lb = label.new(etH, p3.high, label_txt, xloc=xloc.bar_time, style=label.style_label_down, color=color.new(color.black, 100), textcolor=dispHigh, size=labelSize)
+                array.push(fd.h_lines, ln)
+                array.push(fd.h_labels, lb)
+                array.push(fd.h_active, ActiveLine.new(ln, p3.high, dispHigh, lb, G_USE_CROSS, dispCross))
+                register_fractal(globalHighs, globalHighActive, GlobalFractal.new(etH, rank, p3.high, ln, lb, na, period_id, visible))
+                manage_fractal_registry_capacity(globalHighs, period_id, max_count, true)
+                manage_drawn_items(fd, globalHighs, true, max_count)
+            else
+                register_fractal(globalHighs, globalHighActive, GlobalFractal.new(etH, rank, p3.high, na, na, na, period_id, visible))
+                manage_fractal_registry_capacity(globalHighs, period_id, max_count, true)
+
+        if p3.low < p5.low and p3.low < p4.low and p3.low < p2.low and p3.low < p1.low
+            etL = p3.low_time
+            current_best = best_display_rank_at_time(etL)
+            if visible and rank >= current_best
+                if rank > current_best
+                    purge_lower_at_time(globalLows, etL, rank, false)
+                    update_display_rank(etL, rank)
+                ln = line.new(etL, p3.low, t, p3.low, xloc=xloc.bar_time, color=dispLow, style=style_enum, width=cfg.width)
+                lb = label.new(etL, p3.low, label_txt, xloc=xloc.bar_time, style=label.style_label_up, color=color.new(color.black, 100), textcolor=dispLow, size=labelSize)
+                array.push(fd.l_lines, ln)
+                array.push(fd.l_labels, lb)
+                array.push(fd.l_active, ActiveLine.new(ln, p3.low, dispLow, lb, G_USE_CROSS, dispCross))
+                register_fractal(globalLows, globalLowActive, GlobalFractal.new(etL, rank, p3.low, ln, lb, na, period_id, visible))
+                manage_fractal_registry_capacity(globalLows, period_id, max_count, false)
+                manage_drawn_items(fd, globalLows, false, max_count)
+            else
+                register_fractal(globalLows, globalLowActive, GlobalFractal.new(etL, rank, p3.low, na, na, na, period_id, visible))
+                manage_fractal_registry_capacity(globalLows, period_id, max_count, false)
+    true
+
+mark_fractal_touch(g, touch_reg, cur_time) =>
+    if na(g.touch_time)
+        g.touch_time := cur_time
+        array.push(touch_reg, g)
+
+update_fractal_touch_side(active_reg, touch_reg, lo, hi, cur_time) =>
+    sz = array.size(active_reg)
+    if sz > 0
+        for i = sz - 1 to 0
+            g = array.get(active_reg, i)
+            if g.price >= lo and g.price <= hi
+                mark_fractal_touch(g, touch_reg, cur_time)
+                array.remove(active_reg, i)
+
+update_fractal_touch_states(hi, lo, cur_time) =>
+    update_fractal_touch_side(globalHighActive, globalHighTouches, lo, hi, cur_time)
+    update_fractal_touch_side(globalLowActive,  globalLowTouches,  lo, hi, cur_time)
+
+touch_side(arr, reg, touch_reg, inLow, inHigh, cur_time) =>
+    sz = array.size(arr)
+    if sz > 0
+        for i = sz - 1 to 0
+            al = array.get(arr, i)
+            if al.price >= inLow and al.price <= inHigh
+                line.set_x2(al.ln, cur_time)
+                line.set_color(al.ln, al.use_custom ? al.crossColor : al.baseColor)
+                if not na(al.lb)
+                    label.set_textcolor(al.lb, al.use_custom ? al.crossColor : al.baseColor)
+                reg_idx = find_registry_index_by_line(reg, al.ln)
+                if reg_idx != -1
+                    mark_fractal_touch(array.get(reg, reg_idx), touch_reg, cur_time)
+                array.remove(arr, i)
+            else
+                line.set_x2(al.ln, cur_time)
+    true
+
+touch_and_deactivate(fd, curLow, curHigh, cur_time) =>
+    touch_side(fd.h_active, globalHighs, globalHighTouches, curLow, curHigh, cur_time)
+    touch_side(fd.l_active, globalLows,  globalLowTouches,  curLow, curHigh, cur_time)
+
+process_period(is_new, fd, cfg, label_txt, tf_sec, cur_sec, curHigh, curLow, t, t_close, style_enum, highC, lowC, crossC, rank, labelSize, need_fractals, need_fvg, draw_fvg, period_id, width) =>
+    if is_new
+        if not na(fd.period_high)
+            _rb_push(fd, fd.period_start_time, fd.period_end_time, fd.period_high, fd.period_low, fd.period_open, fd.period_close, fd.high_time, fd.low_time)
+            if cur_sec <= tf_sec
+                if need_fractals
+                    check_fractals(fd, cfg, label_txt, t, style_enum, highC, lowC, crossC, rank, labelSize, period_id, cfg.show)
+                if need_fvg
+                    check_fvg(fd, period_id, cfg.count, style_enum, width, draw_fvg)
+        fd.period_high  := curHigh
+        fd.period_low   := curLow
+        fd.period_open  := open
+        fd.period_close := close
+        fd.high_time    := t
+        fd.low_time     := t
+        fd.period_start_time := t
+        fd.period_end_time   := t_close
+    else
+        if na(fd.period_high)
+            fd.period_high  := curHigh
+            fd.period_low   := curLow
+            fd.period_open  := open
+            fd.period_close := close
+            fd.high_time    := t
+            fd.low_time     := t
+            fd.period_start_time := t
+            fd.period_end_time   := t_close
+        else
+            if curHigh > fd.period_high
+                fd.period_high := curHigh
+                fd.high_time   := t
+            if curLow < fd.period_low
+                fd.period_low := curLow
+                fd.low_time   := t
+            fd.period_close    := close
+            fd.period_end_time := t_close
+
+// ────────────────────────────── main loop ──────────────────────────────
+
+cur_sec     = timeframe.in_seconds()
+curHigh     = high
+curLow      = low
+t_now       = time
+t_close_now = na(time_close) ? t_now : time_close
+
+new_m15 = timeframe.change("15")
+new_h1  = timeframe.change("60")
+new_h4  = timeframe.change("240")
+new_d1  = timeframe.change("D")
+new_w1  = timeframe.change("W")
+new_mn  = timeframe.change("M")
+new_3m  = timeframe.change("3M")
+new_12m = timeframe.change("12M")
+
+lineHighColor  = color.new(G_HIGH_COLOR,  G_TRANSP)
+lineLowColor   = color.new(G_LOW_COLOR,   G_TRANSP)
+lineCrossColor = color.new(G_CROSS_COLOR, G_CROSS_TRANSP)
+
+update_fractal_touch_states(curHigh, curLow, t_now)
+
+tf_change_for_idx(idx) =>
+    idx == 0 ? new_m15 : idx == 1 ? new_h1 : idx == 2 ? new_h4 : idx == 3 ? new_d1 : idx == 4 ? new_w1 : idx == 5 ? new_mn : idx == 6 ? new_3m : new_12m
+
+for i = 0 to array.size(B) - 1
+    b = array.get(B, i)
+    if cur_sec <= b.tf_sec
+        lower_rb = b.idx > 0 ? array.get(B, b.idx - 1).rb_show : false
+        need_fractals = b.cfg.show or b.rb_show or lower_rb
+        need_fvg      = b.fvg_show or b.rb_show or lower_rb
+        is_new = tf_change_for_idx(b.idx)
+        st = idx_to_style(b.style_idx)
+        rank = b.idx + 1
+        process_period(is_new, b.fd, b.cfg, b.label_txt, b.tf_sec, cur_sec, curHigh, curLow, t_now, t_close_now, st, lineHighColor, lineLowColor, lineCrossColor, rank, G_LABEL_SIZE_OPT, need_fractals, need_fvg, b.fvg_show, b.period_id, b.cfg.width)
+
+        if b.rb_show
+            higher_idx = math.min(array.size(B) - 1, b.idx + 1)
+            hb = array.get(B, higher_idx)
+            lower_idx = math.max(0, b.idx - 1)
+            lb = array.get(B, lower_idx)
+            rb_count = b.cfg.count
+            if b.fd.rb_size >= 3 and not na(b.fd.period_open)
+                live_c3 = Period.new(b.fd.period_start_time, t_close_now, b.fd.period_high, b.fd.period_low, b.fd.period_open, b.fd.period_close, b.fd.high_time, b.fd.low_time)
+                c0_live = _rb_get(b.fd, 3)
+                c1_live = _rb_get(b.fd, 2)
+                c2_live = _rb_get(b.fd, 1)
+                check_rejection_block(b.period_id, hb.period_id, lb.period_id, c0_live, c1_live, c2_live, live_c3, rb_count, st, b.cfg.width, true)
+            if is_new and b.fd.rb_size >= 4
+                c0 = _rb_get(b.fd, 4)
+                c1 = _rb_get(b.fd, 3)
+                c2 = _rb_get(b.fd, 2)
+                c3 = _rb_get(b.fd, 1)
+                check_rejection_block(b.period_id, hb.period_id, lb.period_id, c0, c1, c2, c3, rb_count, st, b.cfg.width, true)
+
+        touch_and_deactivate(b.fd, curLow, curHigh, t_now)
+
+if ANY_FVG_ENABLED
+    update_active_fvgs(curHigh, curLow, t_now)
+if ANY_RB_ENABLED
+    update_active_rbs(curHigh, curLow, t_close_now)
+    update_rb_fill_state(curHigh, curLow)
+update_fvg_fill_state(curHigh, curLow)
