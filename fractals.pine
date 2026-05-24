@@ -296,7 +296,16 @@ var array<RejectionBlock> rb_boxes           = array.new<RejectionBlock>()
 var array<RejectionBlock> rb_active          = array.new<RejectionBlock>()
 var map<int, int>         displayRankMap     = map.new<int, int>()
 var array<string>         _rb_keys_to_delete = array.new_string()
-var int                   _box_count         = 0
+var array<int>            _box_count         = array.from(0)
+
+box_count_inc() =>
+    array.set(_box_count, 0, array.get(_box_count, 0) + 1)
+
+box_count_dec() =>
+    array.set(_box_count, 0, array.get(_box_count, 0) - 1)
+
+box_count_get() =>
+    array.get(_box_count, 0)
 
 var fd_m15 = create_fractal_data()
 var fd_h1  = create_fractal_data()
@@ -529,7 +538,7 @@ delete_fvg_box(f) =>
     if not na(f.b)
         box.delete(f.b)
         f.b := na
-        _box_count -= 1
+        box_count_dec()
 
 hide_fvg_visual(f) =>
     delete_fvg_box(f)
@@ -573,7 +582,7 @@ delete_rb_box(f) =>
     if not na(f.b)
         box.delete(f.b)
         f.b := na
-        _box_count -= 1
+        box_count_dec()
     if not na(f.dbg)
         label.delete(f.dbg)
         f.dbg := na
@@ -629,7 +638,7 @@ manage_rb_tf_capacity(period_id, max_count) =>
             break
 
 trim_box_budget() =>
-    while _box_count > MAX_DRAWING_IDS_SOFT
+    while box_count_get() > MAX_DRAWING_IDS_SOFT
         removed = false
         fsz = array.size(fvg_boxes)
         if fsz > 0
@@ -910,7 +919,7 @@ upsert_rb_box_by_key(key, rb_start_time, right_time, top, bottom, is_bullish, pe
         if idx == -1
             manage_rb_tf_capacity(period_id, max_count)
             b = box.new(left=x1, top=top, right=x2, bottom=bottom, xloc=xloc.bar_time, bgcolor=box_color, border_color=border_color, border_width=width, border_style=style_enum, text="", text_color=bx_color, text_size=G_LABEL_SIZE_OPT)
-            _box_count += 1
+            box_count_inc()
             label dbg = na
             if show_reason and reason_txt != ""
                 dbg := label.new(x2, dbg_y, reason_txt, xloc=xloc.bar_time, style=dbg_style, color=color.new(color.black, 100), textcolor=dbg_color, size=size.small)
@@ -932,7 +941,7 @@ upsert_rb_box_by_key(key, rb_start_time, right_time, top, bottom, is_bullish, pe
                 box.set_border_style(f.b, style_enum)
             else
                 f.b := box.new(left=x1, top=top, right=x2, bottom=bottom, xloc=xloc.bar_time, bgcolor=box_color, border_color=border_color, border_width=width, border_style=style_enum, text="", text_color=bx_color, text_size=G_LABEL_SIZE_OPT)
-                _box_count += 1
+                box_count_inc()
             if show_reason and reason_txt != ""
                 if na(f.dbg)
                     f.dbg := label.new(x2, dbg_y, reason_txt, xloc=xloc.bar_time, style=dbg_style, color=color.new(color.black, 100), textcolor=dbg_color, size=size.small)
@@ -1178,7 +1187,7 @@ create_fvg_box(fvg_start_time, right_time, top, bottom, is_bullish, period_id, p
     box b = na
     if visible
         b := box.new(left=x1, top=top, right=x2, bottom=bottom, xloc=xloc.bar_time, bgcolor=color.new(bx_color, FVG_TRANSP), border_color=color.rgb(0,0,0,100), border_width=width, border_style=style_enum, text=txt, text_color=fvg_label_color(is_bullish), text_size=G_LABEL_SIZE_OPT, text_halign=align_opt(pos))
-        _box_count += 1
+        box_count_inc()
     key = next_fvg_key(period_id, fvg_start_time, top, bottom, is_bullish)
     f = FVGBox.new(b, top, bottom, mid, q25, q75, FVG_EXTEND_TYPE != "Не продлевать", visible, is_bullish, false, visible, period_id, tf_short_for_id(period_id), fvg_start_time, formation_end_time, period_start_time, key, na, na, 0.0)
     array.push(fvg_boxes, f)
